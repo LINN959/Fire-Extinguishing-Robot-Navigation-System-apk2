@@ -1,8 +1,6 @@
 name: Build Warehouse Robot APK
 
-on:
-  push:
-  workflow_dispatch:
+on: [push, workflow_dispatch]
 
 jobs:
   build-apk:
@@ -14,1189 +12,236 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Create Android project files
+      - name: Unpack Android project
         run: |
           rm -rf rover && mkdir -p rover && cd rover
-          mkdir -p app/src/main/java/com/rover/warehouse app/src/main/assets
-          cat > 'settings.gradle' <<'ROVER_EOF_1'
-          rootProject.name = "WarehouseRobot"
-          include(":app")
-          ROVER_EOF_1
-          cat > 'build.gradle' <<'ROVER_EOF_2'
-          buildscript {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-              dependencies {
-                  classpath "com.android.tools.build:gradle:8.2.2"
-              }
-          }
-
-          allprojects {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          ROVER_EOF_2
-          cat > 'gradle.properties' <<'ROVER_EOF_3'
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          ROVER_EOF_3
-          cat > 'app/build.gradle' <<'ROVER_EOF_4'
-          apply plugin: "com.android.application"
-
-          android {
-              namespace "com.rover.warehouse"
-              compileSdk 34
-
-              defaultConfig {
-                  applicationId "com.rover.warehouse"
-                  minSdk 23
-                  targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
-              }
-
-              buildTypes {
-                  debug {
-                      minifyEnabled false
-                  }
-                  release {
-                      minifyEnabled false
-                  }
-              }
-
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-          }
-
-          dependencies {
-          }
-          ROVER_EOF_4
-          cat > 'app/src/main/AndroidManifest.xml' <<'ROVER_EOF_5'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-              <!-- Classic Bluetooth SPP (HC-05 / HC-06) Permissions for Android 6 to Android 15 -->
-              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
-
-              <application
-                  android:allowBackup="true"
-                  android:label="Warehouse Robot"
-                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
-                  <activity
-                      android:name=".MainActivity"
-                      android:configChanges="orientation|screenSize|keyboardHidden"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          ROVER_EOF_5
-          cat > 'app/src/main/java/com/rover/warehouse/MainActivity.java' <<'ROVER_EOF_6'
-          package com.rover.warehouse;
-
-          import android.Manifest;
-          import android.annotation.SuppressLint;
-          import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.bluetooth.BluetoothAdapter;
-          import android.bluetooth.BluetoothDevice;
-          import android.bluetooth.BluetoothManager;
-          import android.bluetooth.BluetoothSocket;
-          import android.content.Context;
-          import android.content.pm.PackageManager;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.webkit.JavascriptInterface;
-          import android.webkit.WebSettings;
-          import android.webkit.WebView;
-          import android.webkit.WebViewClient;
-          import android.widget.Toast;
-
-          import java.io.BufferedReader;
-          import java.io.InputStreamReader;
-          import java.io.OutputStream;
-          import java.nio.charset.StandardCharsets;
-          import java.util.ArrayList;
-          import java.util.List;
-          import java.util.Set;
-          import java.util.UUID;
-
-          public class MainActivity extends Activity {
-
-              private static final int REQ_BT_PERMS = 101;
-              private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
-
-              private WebView webView;
-              private BluetoothSocket btSocket;
-              private OutputStream btOut;
-              private volatile boolean reading = false;
-
-              @SuppressLint("SetJavaScriptEnabled")
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-
-                  webView = new WebView(this);
-                  setContentView(webView);
-
-                  WebSettings ws = webView.getSettings();
-                  ws.setJavaScriptEnabled(true);
-                  ws.setDomStorageEnabled(true);
-                  ws.setAllowFileAccess(true);
-
-                  webView.setWebViewClient(new WebViewClient());
-                  webView.addJavascriptInterface(new BtBridge(), "AndroidBT");
-
-                  webView.loadUrl("file:///android_asset/index.html");
-              }
-
-              private boolean ensureBtPermission() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                      if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                          requestPermissions(
-                                  new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN},
-                                  REQ_BT_PERMS
-                          );
-                          return false;
-                      }
-                  }
-                  return true;
-              }
-
-              @Override
-              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-                  if (requestCode == REQ_BT_PERMS && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                      showPairedDevicesPicker();
-                  }
-              }
-
-              public class BtBridge {
-                  @JavascriptInterface
-                  public void pickAndConnect() {
-                      runOnUiThread(() -> {
-                          if (ensureBtPermission()) {
-                              showPairedDevicesPicker();
-                          }
-                      });
-                  }
-
-                  @JavascriptInterface
-                  public void send(final String cmd) {
-                      new Thread(() -> {
-                          try {
-                              OutputStream out = btOut;
-                              if (out != null) {
-                                  out.write(cmd.getBytes(StandardCharsets.UTF_8));
-                                  out.flush();
-                              }
-                          } catch (Exception ignored) {
-                              notifyDisconnected();
-                          }
-                      }).start();
-                  }
-
-                  @JavascriptInterface
-                  public void disconnect() {
-                      closeSocket();
-                      notifyDisconnected();
-                  }
-              }
-
-              @SuppressLint("MissingPermission")
-              private void showPairedDevicesPicker() {
-                  BluetoothManager mgr = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
-                  BluetoothAdapter adapter = (mgr != null) ? mgr.getAdapter() : BluetoothAdapter.getDefaultAdapter();
-
-                  if (adapter == null || !adapter.isEnabled()) {
-                      Toast.makeText(this, "Please turn ON Bluetooth on your phone first!", Toast.LENGTH_LONG).show();
-                      return;
-                  }
-
-                  Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-                  if (bonded == null || bonded.isEmpty()) {
-                      Toast.makeText(this, "Pair your HC-05 / HC-06 in Android Bluetooth Settings first (PIN 1234 or 0000)!", Toast.LENGTH_LONG).show();
-                      return;
-                  }
-
-                  final List<BluetoothDevice> devices = new ArrayList<>(bonded);
-                  String[] labels = new String[devices.size()];
-                  for (int i = 0; i < devices.size(); i++) {
-                      BluetoothDevice d = devices.get(i);
-                      String name = (d.getName() != null) ? d.getName() : "Bluetooth Device";
-                      labels[i] = name + "  [" + d.getAddress() + "]";
-                  }
-
-                  new AlertDialog.Builder(this)
-                          .setTitle("Select Robot Bluetooth (HC-05)")
-                          .setItems(labels, (dialog, which) -> connectToDevice(devices.get(which)))
-                          .setNegativeButton("Cancel", null)
-                          .show();
-              }
-
-              @SuppressLint("MissingPermission")
-              private void connectToDevice(final BluetoothDevice device) {
-                  Toast.makeText(this, "Connecting to " + device.getName() + "...", Toast.LENGTH_SHORT).show();
-                  new Thread(() -> {
-                      closeSocket();
-                      try {
-                          BluetoothSocket sock = device.createRfcommSocketToServiceRecord(SPP_UUID);
-                          sock.connect();
-                          btSocket = sock;
-                          btOut = sock.getOutputStream();
-                          reading = true;
-
-                          final String safeName = (device.getName() != null) ? device.getName().replace("'", "") : "HC-05";
-                          runOnUiThread(() -> {
-                              Toast.makeText(MainActivity.this, "Connected to " + safeName + "!", Toast.LENGTH_SHORT).show();
-                              webView.evaluateJavascript("if(window.onAndroidBtConnected) window.onAndroidBtConnected('" + safeName + "');", null);
-                          });
-
-                          // Background reader thread for DONE:RUN / DONE:PUMP replies from Arduino
-                          BufferedReader reader = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
-                          String line;
-                          while (reading && (line = reader.readLine()) != null) {
-                              final String clean = line.replace("\\", "\\\\").replace("'", "\\'");
-                              runOnUiThread(() -> webView.evaluateJavascript(
-                                      "if(window.onAndroidBtRx) window.onAndroidBtRx('" + clean + "');", null
-                              ));
-                          }
-                      } catch (Exception e) {
-                          runOnUiThread(() -> Toast.makeText(
-                                  MainActivity.this,
-                                  "Bluetooth connection failed: " + e.getMessage(),
-                                  Toast.LENGTH_LONG
-                          ).show());
-                          notifyDisconnected();
-                      }
-                  }).start();
-              }
-
-              private void notifyDisconnected() {
-                  runOnUiThread(() -> webView.evaluateJavascript(
-                          "if(window.onAndroidBtDisconnected) window.onAndroidBtDisconnected();", null
-                  ));
-              }
-
-              private void closeSocket() {
-                  reading = false;
-                  try {
-                      if (btOut != null) btOut.close();
-                  } catch (Exception ignored) {}
-                  try {
-                      if (btSocket != null) btSocket.close();
-                  } catch (Exception ignored) {}
-                  btOut = null;
-                  btSocket = null;
-              }
-
-              @Override
-              protected void onDestroy() {
-                  closeSocket();
-                  super.onDestroy();
-              }
-          }
-          ROVER_EOF_6
-          cat > 'app/src/main/assets/index.html' <<'ROVER_EOF_7'
-          <!DOCTYPE html>
-          <html lang="en">
-          <head>
-            <meta charset="UTF-8" />
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-            <meta name="theme-color" content="#f1f5f9" />
-            <title>Warehouse Robot Controller</title>
-            <style>
-              * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-              body {
-                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-                background: #e2e8f0;
-                color: #0f172a;
-                min-height: 100vh;
-                padding: 12px;
-              }
-              .app {
-                max-width: 1000px;
-                margin: 0 auto;
-                display: flex;
-                flex-direction: column;
-                gap: 12px;
-              }
-              .topbar {
-                background: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 14px;
-                padding: 12px 14px;
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                justify-content: space-between;
-                gap: 10px;
-                box-shadow: 0 1px 3px rgba(0,0,0,0.06);
-              }
-              .topbar h1 { font-size: 1.12rem; font-weight: 700; }
-              .topbar p { font-size: 0.8rem; color: #64748b; }
-              .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-
-              .badge {
-                font-size: 0.78rem;
-                font-weight: 700;
-                padding: 5px 11px;
-                border-radius: 999px;
-                background: #fef3c7;
-                color: #b45309;
-              }
-              .badge.live { background: #dcfce7; color: #15803d; }
-
-              .btn {
-                border: 1px solid #cbd5e1;
-                background: #ffffff;
-                color: #0f172a;
-                padding: 9px 13px;
-                border-radius: 10px;
-                font-size: 0.85rem;
-                font-weight: 600;
-                cursor: pointer;
-                user-select: none;
-                transition: transform 0.08s ease;
-              }
-              .btn:active { transform: scale(0.96); }
-              .btn-blue { background: #0284c7; color: #ffffff; border-color: #0284c7; }
-              .btn-dark { background: #334155; color: #ffffff; border-color: #334155; }
-              .btn-red { background: #dc2626; color: #ffffff; border-color: #dc2626; }
-              .btn-water { background: #0891b2; color: #ffffff; border-color: #0891b2; }
-              .btn-purple { background: #7e22ce; color: #ffffff; border-color: #7e22ce; }
-
-              .layout {
-                display: grid;
-                grid-template-columns: 1.1fr 0.9fr;
-                gap: 14px;
-                align-items: start;
-              }
-              @media (max-width: 800px) {
-                .layout { grid-template-columns: 1fr; }
-              }
-
-              .card {
-                background: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 14px;
-                padding: 14px;
-                box-shadow: 0 1px 3px rgba(0,0,0,0.06);
-                display: flex;
-                flex-direction: column;
-                gap: 12px;
-              }
-
-              .modes {
-                display: grid;
-                grid-template-columns: repeat(2, 1fr);
-                gap: 8px;
-              }
-              @media (min-width: 480px) {
-                .modes { grid-template-columns: repeat(4, 1fr); }
-              }
-              .mode-tab {
-                padding: 9px 6px;
-                border-radius: 10px;
-                border: 1px solid #cbd5e1;
-                background: #f8fafc;
-                font-size: 0.8rem;
-                font-weight: 600;
-                color: #475569;
-                cursor: pointer;
-              }
-              .mode-tab.active {
-                background: #e0f2fe;
-                border-color: #0284c7;
-                color: #0369a1;
-              }
-
-              .warehouse-wrap {
-                width: 100%;
-                max-width: 460px;
-                margin: 0 auto;
-              }
-              #warehouseCanvas {
-                width: 100%;
-                height: auto;
-                display: block;
-                border-radius: 10px;
-                cursor: crosshair;
-                touch-action: none;
-                box-shadow: inset 0 2px 8px rgba(0,0,0,0.12);
-              }
-
-              .status-bar {
-                background: #f8fafc;
-                border: 1px solid #e2e8f0;
-                border-radius: 10px;
-                padding: 10px 12px;
-                font-size: 0.88rem;
-                font-weight: 600;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 8px;
-              }
-
-              .label-title { font-size: 0.92rem; font-weight: 700; color: #1e293b; margin-bottom: 8px; }
-
-              .face-row {
-                display: grid;
-                grid-template-columns: repeat(4, 1fr);
-                gap: 6px;
-              }
-
-              .dpad {
-                display: grid;
-                grid-template-columns: repeat(3, 1fr);
-                gap: 8px;
-                max-width: 240px;
-                margin: 0 auto;
-              }
-              .dpad-btn {
-                height: 54px;
-                border-radius: 12px;
-                border: 1px solid #cbd5e1;
-                background: #f8fafc;
-                font-size: 0.82rem;
-                font-weight: 700;
-                cursor: pointer;
-                touch-action: none;
-              }
-              .dpad-btn:active, .dpad-btn.held {
-                background: #0284c7;
-                color: #ffffff;
-              }
-              .dpad-stop {
-                background: #fee2e2;
-                border-color: #fca5a5;
-                color: #b91c1c;
-              }
-
-              .two-col {
-                display: grid;
-                grid-template-columns: 1fr 1fr;
-                gap: 10px;
-              }
-              @media (max-width: 460px) {
-                .two-col { grid-template-columns: 1fr; }
-              }
-              .actuator {
-                background: #f8fafc;
-                border: 1px solid #e2e8f0;
-                border-radius: 12px;
-                padding: 12px;
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-              }
-              .row-between {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-              }
-              .pill {
-                font-size: 0.75rem;
-                font-weight: 700;
-                padding: 3px 9px;
-                border-radius: 999px;
-                background: #e2e8f0;
-                color: #475569;
-              }
-              .pill.on { background: #dcfce7; color: #15803d; }
-
-              .tune-line {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 8px;
-                padding: 6px 0;
-                border-bottom: 1px solid #e2e8f0;
-                font-size: 0.84rem;
-              }
-              .hidden { display: none !important; }
-            </style>
-          </head>
-          <body>
-            <div class="app">
-              <!-- HEADER -->
-              <header class="topbar">
-                <div>
-                  <h1>ðŸ­ Warehouse Robot Commander</h1>
-                  <p>Smooth non-stop floor navigation â€¢ Full-power L298N â€¢ Water Pump â€¢ Servo</p>
-                </div>
-                <div class="btn-row">
-                  <span id="connBadge" class="badge">Practice Mode</span>
-                  <button id="btnAndroidBt" class="btn btn-blue hidden">ðŸ“± Connect HC-05 (App)</button>
-                  <button id="btnBle" class="btn btn-blue">ðŸ“± Phone Bluetooth (BLE)</button>
-                  <button id="btnSerial" class="btn btn-dark">ðŸ’» PC Bluetooth / USB</button>
-                  <button id="btnDisc" class="btn hidden">Disconnect</button>
-                  <button id="btnStopTop" class="btn btn-red">â¹ STOP</button>
-                </div>
-              </header>
-
-              <div class="layout">
-                <!-- LEFT: OPEN GRIDLESS WAREHOUSE FLOOR -->
-                <section class="card">
-                  <div class="modes">
-                    <button class="mode-tab active" data-mode="drive">ðŸš— Drive Non-Stop</button>
-                    <button class="mode-tab" data-mode="water">ðŸ’§ Drive &amp; Water</button>
-                    <button class="mode-tab" data-mode="crate">ðŸ“¦ Add / Remove Crate</button>
-                    <button class="mode-tab" data-mode="place">ðŸ“ Set Car Spot</button>
-                  </div>
-
-                  <div class="warehouse-wrap">
-                    <canvas id="warehouseCanvas" width="460" height="460"></canvas>
-                  </div>
-
-                  <div class="status-bar">
-                    <span id="statusText">Ready â€” Tap anywhere on the warehouse floor</span>
-                    <button id="btnClear" class="btn" style="padding:5px 10px;font-size:0.78rem;">Reset Floor</button>
-                  </div>
-                </section>
-
-                <!-- RIGHT: CONTROLS (NO SPEED BUTTONS, NO CONFUSING NUMBERS) -->
-                <section class="card">
-                  <div>
-                    <div class="label-title">ðŸ§­ Point Robot Direction</div>
-                    <div class="face-row">
-                      <button class="btn face-btn" data-deg="-90">â†‘ Up</button>
-                      <button class="btn face-btn" data-deg="0">â†’ Right</button>
-                      <button class="btn face-btn" data-deg="90">â†“ Down</button>
-                      <button class="btn face-btn" data-deg="180">â† Left</button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <div class="label-title">ðŸ•¹ï¸ Manual Hold-to-Drive</div>
-                    <div class="dpad">
-                      <div></div>
-                      <button class="dpad-btn" data-hold="F">â–²<br>Forward</button>
-                      <div></div>
-                      <button class="dpad-btn" data-hold="L">â—€<br>Spin Left</button>
-                      <button class="dpad-btn dpad-stop" id="btnStopPad">â– <br>STOP</button>
-                      <button class="dpad-btn" data-hold="R">â–¶<br>Spin Right</button>
-                      <div></div>
-                      <button class="dpad-btn" data-hold="B">â–¼<br>Reverse</button>
-                      <div></div>
-                    </div>
-                  </div>
-
-                  <div class="two-col">
-                    <div class="actuator">
-                      <div class="row-between">
-                        <span class="label-title" style="margin:0;">ðŸ’§ Water Pump</span>
-                        <span id="pumpPill" class="pill">OFF</span>
-                      </div>
-                      <div class="two-col" style="grid-template-columns:1fr 1fr;">
-                        <button id="btnPumpOn" class="btn btn-water">ON</button>
-                        <button id="btnPumpOff" class="btn">OFF</button>
-                      </div>
-                      <button id="btnSprayBurst" class="btn">ðŸ’¦ Quick Spray</button>
-                    </div>
-
-                    <div class="actuator">
-                      <div class="row-between">
-                        <span class="label-title" style="margin:0;">âš™ï¸ Servo Arm</span>
-                        <span id="servoPill" class="pill">OFF</span>
-                      </div>
-                      <div class="two-col" style="grid-template-columns:1fr 1fr;">
-                        <button id="btnServoOn" class="btn btn-purple">ON</button>
-                        <button id="btnServoOff" class="btn">OFF</button>
-                      </div>
-                      <label style="font-size:0.78rem;color:#475569;">
-                        Arm Position
-                        <input type="range" id="servoSlider" min="0" max="180" value="0" style="width:100%;margin-top:4px;" />
-                      </label>
-                    </div>
-                  </div>
-
-                  <!-- Simple Floor Scale Calibration -->
-                  <details style="border-top:1px solid #e2e8f0;padding-top:10px;">
-                    <summary style="font-weight:700;font-size:0.88rem;cursor:pointer;color:#334155;">
-                      ðŸ”§ Match Real Floor Distance &amp; Turning
-                    </summary>
-                    <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
-                      <div class="tune-line">
-                        <span>Real Floor Travel Distance</span>
-                        <div style="display:flex;gap:6px;">
-                          <button id="distLess" class="btn" style="padding:5px 10px;">âˆ’ Shorter</button>
-                          <button id="distMore" class="btn" style="padding:5px 10px;">+ Longer</button>
-                        </div>
-                      </div>
-                      <div class="tune-line">
-                        <span>Real Car Turning Speed</span>
-                        <div style="display:flex;gap:6px;">
-                          <button id="turnLess" class="btn" style="padding:5px 10px;">âˆ’ Turn Less</button>
-                          <button id="turnMore" class="btn" style="padding:5px 10px;">+ Turn More</button>
-                        </div>
-                      </div>
-                      <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:#475569;padding-top:4px;">
-                        <input type="checkbox" id="chkRelayLow" checked />
-                        <span>Standard Relay Module (Uncheck if pump ON/OFF is reversed)</span>
-                      </label>
-                    </div>
-                  </details>
-                </section>
-              </div>
-            </div>
-
-            <script>
-              const canvas = document.getElementById('warehouseCanvas');
-              const ctx = canvas.getContext('2d');
-              const W = canvas.width, H = canvas.height;
-              const statusText = document.getElementById('statusText');
-
-              // Detect Native Android App Bridge (window.AndroidBT) if running inside our APK
-              if (window.AndroidBT) {
-                document.getElementById('btnAndroidBt').classList.remove('hidden');
-                document.getElementById('btnBle').classList.add('hidden');
-                document.getElementById('btnSerial').classList.add('hidden');
-              }
-
-              const state = {
-                carX: 95,
-                carY: 380,
-                carAngle: -Math.PI / 2, // Facing Up
-                mode: 'drive',
-                crates: [{ x: 230, y: 215, w: 54, h: 54 }],
-                puddles: [],
-                waypoints: [],
-                activeSegmentSent: false,
-                sprayOnArrival: false,
-                manualDir: null,
-                pumpOn: false,
-                servoOn: false,
-
-                // Real-world conversion scales (tuned with simple Shorter/Longer buttons)
-                msPerPixelDrive: 8.5,   // ~3.9 sec across entire warehouse
-                msPerRadianTurn: 310,   // ~485 ms for a 90-degree pivot
-
-                transport: 'sim',       // 'sim' | 'android' | 'ble' | 'serial'
-                bleDevice: null,
-                bleChar: null,
-                serialPort: null,
-                serialWriter: null
-              };
-
-              const say = (msg) => { statusText.textContent = msg; };
-
-              function normAngle(a) {
-                while (a > Math.PI) a -= Math.PI * 2;
-                while (a < -Math.PI) a += Math.PI * 2;
-                return a;
-              }
-
-              // ---------------- BLUETOOTH / ANDROID / SERIAL SEND ----------------
-              async function sendCmd(cmd) {
-                try {
-                  if (state.transport === 'android' && window.AndroidBT) {
-                    window.AndroidBT.send(cmd + '\n');
-                  } else if (state.transport === 'ble' && state.bleChar) {
-                    const bytes = new TextEncoder().encode(cmd + '\n');
-                    if (state.bleChar.properties.writeWithoutResponse) {
-                      await state.bleChar.writeValueWithoutResponse(bytes);
-                    } else {
-                      await state.bleChar.writeValue(bytes);
-                    }
-                  } else if (state.transport === 'serial' && state.serialWriter) {
-                    await state.serialWriter.write(new TextEncoder().encode(cmd + '\n'));
-                  }
-                } catch {
-                  say('Bluetooth send error â€” check connection');
-                }
-              }
-
-              // Called by Native Android APK when Bluetooth connects or receives line
-                  window.onAndroidBtConnected = function(deviceName) {
-                setConnState('android', deviceName || 'HC-05');
-              };
-              window.onAndroidBtDisconnected = function() {
-                setConnState('sim');
-                say('Bluetooth disconnected');
-              };
-              window.onAndroidBtRx = function(line) {
-                if (line && line.indexOf('DONE:PUMP') >= 0) setPumpState(false, true);
-              };
-
-              function setConnState(mode, name = '') {
-                state.transport = mode;
-                const b = document.getElementById('connBadge');
-                const disc = document.getElementById('btnDisc');
-                if (mode === 'sim') {
-                  b.textContent = 'Practice Mode';
-                  b.className = 'badge';
-                  disc.classList.add('hidden');
-                } else {
-                  b.textContent = name ? `Connected (${name})` : 'Connected to Robot';
-                  b.className = 'badge live';
-                  disc.classList.remove('hidden');
-                  say('Connected! Tap anywhere on the warehouse floor.');
-                }
-              }
-
-              document.getElementById('btnAndroidBt').onclick = () => {
-                if (window.AndroidBT) window.AndroidBT.pickAndConnect();
-              };
-
-              document.getElementById('btnBle').onclick = async () => {
-                if (!navigator.bluetooth) {
-                  alert('Open over https:// in Chrome on Android (or Bluefy on iPhone), or use the Android App for HC-05.');
-                  return;
-                }
-                const S1 = 0xffe0, C1 = 0xffe1;
-                const S2 = '6e400001-b5a3-f393-e0a9-e50e24dcca9e', C2 = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
-                try {
-                  const dev = await navigator.bluetooth.requestDevice({
-                    filters: [{ services: [S1] }, { services: [S2] }],
-                    optionalServices: [S1, S2]
-                  });
-                  dev.addEventListener('gattserverdisconnected', () => setConnState('sim'));
-                  const srv = await dev.gatt.connect();
-                  let ch = null;
-                  try { ch = await (await srv.getPrimaryService(S1)).getCharacteristic(C1); }
-                  catch { ch = await (await srv.getPrimaryService(S2)).getCharacteristic(C2); }
-                  state.bleDevice = dev;
-                  state.bleChar = ch;
-                  setConnState('ble', dev.name || 'BLE');
-                } catch {
-                  say('Bluetooth connection cancelled');
-                }
-              };
-
-              document.getElementById('btnSerial').onclick = async () => {
-                if (!navigator.serial) {
-                  alert('Open in Chrome or Edge on your PC after pairing HC-05 in Windows Bluetooth settings.');
-                  return;
-                }
-                try {
-                  const port = await navigator.serial.requestPort();
-                  await port.open({ baudRate: 9600 });
-                  state.serialPort = port;
-                  state.serialWriter = port.writable.getWriter();
-                  setConnState('serial', 'HC-05 / USB');
-                } catch {
-                  say('Serial connection cancelled');
-                }
-              };
-
-              document.getElementById('btnDisc').onclick = async () => {
-                await stopCar();
-                try { if (window.AndroidBT) window.AndroidBT.disconnect(); } catch {}
-                try { if (state.bleDevice) state.bleDevice.gatt.disconnect(); } catch {}
-                try { if (state.serialWriter) state.serialWriter.releaseLock(); if (state.serialPort) await state.serialPort.close(); } catch {}
-                setConnState('sim');
-              };
-
-              // ---------------- SMOOTH OBSTACLE AVOIDANCE (NO GRID!) ----------------
-              function segmentHitsCrate(x1, y1, x2, y2, pad = 26) {
-                for (const c of state.crates) {
-                  const l = c.x - c.w / 2 - pad, r = c.x + c.w / 2 + pad;
-                  const t = c.y - c.h / 2 - pad, b = c.y + c.h / 2 + pad;
-                  for (let i = 1; i <= 24; i++) {
-                    const k = i / 24;
-                    const px = x1 + (x2 - x1) * k, py = y1 + (y2 - y1) * k;
-                    if (px >= l && px <= r && py >= t && py <= b) return c;
-                  }
-                }
-                return null;
-              }
-
-              function planWarehouseRoute(tx, ty) {
-                tx = Math.max(30, Math.min(W - 30, tx));
-                ty = Math.max(30, Math.min(H - 30, ty));
-                for (const c of state.crates) {
-                  if (Math.abs(tx - c.x) < c.w / 2 + 18 && Math.abs(ty - c.y) < c.h / 2 + 18) return null;
-                }
-                const hit = segmentHitsCrate(state.carX, state.carY, tx, ty, 25);
-                if (!hit) return [{ x: tx, y: ty }];
-
-                const m = 38;
-                const corners = [
-                  { x: hit.x - hit.w / 2 - m, y: hit.y - hit.h / 2 - m },
-                  { x: hit.x + hit.w / 2 + m, y: hit.y - hit.h / 2 - m },
-                  { x: hit.x - hit.w / 2 - m, y: hit.y + hit.h / 2 + m },
-                  { x: hit.x + hit.w / 2 + m, y: hit.y + hit.h / 2 + m }
-                ].filter((p) => p.x > 28 && p.x < W - 28 && p.y > 28 && p.y < H - 28);
-
-                let best = null, bestLen = 1e9;
-                for (const p of corners) {
-                  if (!segmentHitsCrate(state.carX, state.carY, p.x, p.y, 20) && !segmentHitsCrate(p.x, p.y, tx, ty, 20)) {
-                    const d = Math.hypot(p.x - state.carX, p.y - state.carY) + Math.hypot(tx - p.x, ty - p.y);
-                    if (d < bestLen) { bestLen = d; best = p; }
-                  }
-                }
-                return best ? [best, { x: tx, y: ty }] : [{ x: tx, y: ty }];
-              }
-
-              // Dispatch ONE seamless non-stop RUN:<L|R|N>:<turnMs>:<driveMs> command to Arduino!
-              function dispatchNextHardwareRun() {
-                if (state.waypoints.length === 0) return;
-                const wp = state.waypoints[0];
-                const dx = wp.x - state.carX, dy = wp.y - state.carY;
-                const distPx = Math.hypot(dx, dy);
-                const desired = Math.atan2(dy, dx);
-                const diffRad = normAngle(desired - state.carAngle);
-
-                const turnDir = diffRad < -0.05 ? 'L' : (diffRad > 0.05 ? 'R' : 'N');
-                const turnMs = Math.round(Math.abs(diffRad) * state.msPerRadianTurn);
-                const driveMs = distPx > 6 ? Math.round(distPx * state.msPerPixelDrive) : 0;
-
-                state.activeSegmentSent = true;
-                sendCmd(`RUN:${turnDir}:${turnMs}:${driveMs}`);
-              }
-
-              canvas.addEventListener('pointerdown', (e) => {
-                const rect = canvas.getBoundingClientRect();
-                const x = ((e.clientX - rect.left) / rect.width) * W;
-                const y = ((e.clientY - rect.top) / rect.height) * H;
-
-                if (state.mode === 'crate') {
-                  const idx = state.crates.findIndex((c) => Math.abs(x - c.x) < 32 && Math.abs(y - c.y) < 32);
-                  if (idx >= 0) {
-                    state.crates.splice(idx, 1);
-                    say('Removed crate from warehouse floor');
-                  } else if (Math.hypot(x - state.carX, y - state.carY) > 48) {
-                    state.crates.push({ x, y, w: 54, h: 54 });
-                    say('Placed wooden crate on warehouse floor');
-                  }
-                  return;
-                }
-
-                if (state.mode === 'place') {
-                  stopCar();
-                  state.carX = Math.max(30, Math.min(W - 30, x));
-                  state.carY = Math.max(30, Math.min(H - 30, y));
-                  say('Updated robot position on warehouse floor');
-                  return;
-                }
-
-                const route = planWarehouseRoute(x, y);
-                if (!route) {
-                  say('That spot is blocked by a crate!');
-                  return;
-                }
-
-                state.manualDir = null;
-                state.waypoints = route;
-                state.activeSegmentSent = false;
-                state.sprayOnArrival = (state.mode === 'water');
-                say('Driving non-stop across warehouse floor...');
-                dispatchNextHardwareRun();
-              });
-
-              // ---------------- 60-FPS CONTINUOUS NON-STOP SIMULATION LOOP ----------------
-              let prevTime = performance.now();
-              function animate(now) {
-                const dt = Math.min(0.05, (now - prevTime) / 1000);
-                prevTime = now;
-
-                // Match visual animation speeds directly to calibrated hardware rates!
-                const drivePxPerSec = 1000 / state.msPerPixelDrive;
-                const turnRadPerSec = 1000 / state.msPerRadianTurn;
-
-                if (state.manualDir) {
-                  state.waypoints = [];
-                  if (state.manualDir === 'L') state.carAngle = normAngle(state.carAngle - turnRadPerSec * dt);
-                  if (state.manualDir === 'R') state.carAngle = normAngle(state.carAngle + turnRadPerSec * dt);
-                  if (state.manualDir === 'F' || state.manualDir === 'B') {
-                    const s = state.manualDir === 'F' ? 1 : -1;
-                    const nx = state.carX + Math.cos(state.carAngle) * drivePxPerSec * dt * s;
-                    const ny = state.carY + Math.sin(state.carAngle) * drivePxPerSec * dt * s;
-                    if (nx > 26 && nx < W - 26 && ny > 26 && ny < H - 26 && !segmentHitsCrate(state.carX, state.carY, nx, ny, 20)) {
-                      state.carX = nx;
-                      state.carY = ny;
-                    }
-                  }
-                } else if (state.waypoints.length > 0) {
-                  const wp = state.waypoints[0];
-                  const dx = wp.x - state.carX, dy = wp.y - state.carY;
-                  const dist = Math.hypot(dx, dy);
-
-                  if (dist < 4) {
-                    state.carX = wp.x;
-                    state.carY = wp.y;
-                    state.waypoints.shift();
-                    state.activeSegmentSent = false;
-
-                    if (state.waypoints.length > 0) {
-                      dispatchNextHardwareRun();
-                    } else if (state.sprayOnArrival) {
-                      state.sprayOnArrival = false;
-                      runAutoWaterSequence();
-                    } else {
-                      say('Arrived smoothly at destination!');
-                    }
-                  } else {
-                    const desired = Math.atan2(dy, dx);
-                    const diff = normAngle(desired - state.carAngle);
-                    if (Math.abs(diff) > 0.06) {
-                      const step = Math.sign(diff) * Math.min(Math.abs(diff), turnRadPerSec * dt);
-                      state.carAngle = normAngle(state.carAngle + step);
-                    } else {
-                      state.carAngle = desired;
-                      const move = Math.min(dist, drivePxPerSec * dt);
-                      state.carX += Math.cos(state.carAngle) * move;
-                      state.carY += Math.sin(state.carAngle) * move;
-                    }
-                  }
-                }
-
-                drawScene();
-                requestAnimationFrame(animate);
-              }
-
-              async function runAutoWaterSequence() {
-                say('Lowering servo arm & spraying water...');
-                setServoState(true);
-                setTimeout(() => {
-                  setPumpState(true, true);
-                  state.puddles.push({ x: state.carX, y: state.carY });
-                  sendCmd('PUMP:T:2000');
-                  setTimeout(() => {
-                    setPumpState(false, true);
-                    setServoState(false);
-                    say('Finished watering spot!');
-                  }, 2000);
-                }, 300);
-              }
-
-              function drawScene() {
-                // Smooth poured concrete warehouse floor â€” ZERO GRID LINES!
-                ctx.fillStyle = '#f4f6f8';
-                ctx.fillRect(0, 0, W, H);
-
-                // Subtle painted warehouse safety border lane (gives authentic warehouse feel without grid squares)
-                ctx.strokeStyle = '#fde047';
-                ctx.lineWidth = 3;
-                ctx.strokeRect(20, 20, W - 40, H - 40);
-
-                // Heavy steel outer warehouse walls
-                ctx.strokeStyle = '#334155';
-                ctx.lineWidth = 14;
-                ctx.strokeRect(7, 7, W - 14, H - 14);
-
-                // Roll-up Loading Bay Door at bottom
-                ctx.fillStyle = '#cbd5e1';
-                ctx.fillRect(46, H - 14, 96, 14);
-                ctx.fillStyle = '#64748b';
-                ctx.font = 'bold 13px sans-serif';
-                ctx.fillText('WAREHOUSE FLOOR â€¢ LOADING BAY', 30, 38);
-
-                // Water spray puddles
-                for (const p of state.puddles) {
-                  ctx.beginPath();
-                  ctx.arc(p.x, p.y, 24, 0, Math.PI * 2);
-                  ctx.fillStyle = 'rgba(14, 165, 233, 0.25)';
-                  ctx.fill();
-                }
-
-                // Smooth continuous travel line
-                if (state.waypoints.length > 0) {
-                  ctx.save();
-                  ctx.setLineDash([8, 6]);
-                  ctx.strokeStyle = '#0284c7';
-                  ctx.lineWidth = 3;
-                  ctx.beginPath();
-                  ctx.moveTo(state.carX, state.carY);
-                  for (const wp of state.waypoints) ctx.lineTo(wp.x, wp.y);
-                  ctx.stroke();
-                  ctx.restore();
-
-                  const dest = state.waypoints[state.waypoints.length - 1];
-                  ctx.beginPath();
-                  ctx.arc(dest.x, dest.y, 8, 0, Math.PI * 2);
-                  ctx.fillStyle = '#0284c7';
-                  ctx.fill();
-                }
-
-                // Wooden warehouse pallets / crates
-                for (const c of state.crates) {
-                  ctx.fillStyle = '#d97706';
-                  ctx.fillRect(c.x - c.w / 2, c.y - c.h / 2, c.w, c.h);
-                  ctx.strokeStyle = '#78350f';
-                  ctx.lineWidth = 2.5;
-                  ctx.strokeRect(c.x - c.w / 2, c.y - c.h / 2, c.w, c.h);
-                  // Crate cross slats
-                  ctx.beginPath();
-                  ctx.moveTo(c.x - c.w / 2, c.y - c.h / 2);
-                  ctx.lineTo(c.x + c.w / 2, c.y + c.h / 2);
-                  ctx.moveTo(c.x + c.w / 2, c.y - c.h / 2);
-                  ctx.lineTo(c.x - c.w / 2, c.y + c.h / 2);
-                  ctx.stroke();
-                }
-
-                // 4WD Robot Car
-                ctx.save();
-                ctx.translate(state.carX, state.carY);
-                ctx.rotate(state.carAngle);
-
-                if (state.pumpOn) {
-                  ctx.beginPath();
-                  ctx.arc(0, 0, 32, 0, Math.PI * 2);
-                  ctx.fillStyle = 'rgba(6, 182, 212, 0.3)';
-                  ctx.fill();
-                }
-
-                // 4 rubber wheels
-                ctx.fillStyle = '#0f172a';
-                ctx.fillRect(-17, -19, 12, 6);
-                ctx.fillRect(5, -19, 12, 6);
-                ctx.fillRect(-17, 13, 12, 6);
-                ctx.fillRect(5, 13, 12, 6);
-
-                // Car body
-                ctx.fillStyle = '#0284c7';
-                ctx.strokeStyle = '#0369a1';
-                ctx.lineWidth = 2.5;
-                ctx.beginPath();
-                ctx.roundRect(-19, -14, 38, 28, 7);
-                ctx.fill();
-                ctx.stroke();
-
-                // Servo nozzle indicator on front
-                ctx.fillStyle = state.servoOn ? '#a855f7' : '#cbd5e1';
-                ctx.fillRect(15, -4, 7, 8);
-
-                // Yellow direction arrow
-                ctx.fillStyle = '#fde047';
-                ctx.beginPath();
-                ctx.moveTo(13, 0);
-                ctx.lineTo(2, -7);
-                ctx.lineTo(2, 7);
-                ctx.closePath();
-                ctx.fill();
-
-                ctx.restore();
-              }
-
-              // ---------------- UI CONTROLS ----------------
-              async function stopCar() {
-                state.waypoints = [];
-                state.manualDir = null;
-                state.sprayOnArrival = false;
-                await sendCmd('DRV:S');
-                setPumpState(false);
-                say('Robot Stopped');
-              }
-
-              function setPumpState(on, skipSend = false) {
-                state.pumpOn = on;
-                const pill = document.getElementById('pumpPill');
-                pill.textContent = on ? 'ON' : 'OFF';
-                pill.className = on ? 'pill on' : 'pill';
-                if (!skipSend) sendCmd(on ? 'PUMP:1' : 'PUMP:0');
-              }
-
-              function setServoState(on) {
-                state.servoOn = on;
-                const pill = document.getElementById('servoPill');
-                pill.textContent = on ? 'ON' : 'OFF';
-                pill.className = on ? 'pill on' : 'pill';
-                document.getElementById('servoSlider').value = on ? '90' : '0';
-                sendCmd(on ? 'SRV:1' : 'SRV:0');
-              }
-
-              document.querySelectorAll('.mode-tab').forEach((t) => {
-                t.onclick = () => {
-                  document.querySelectorAll('.mode-tab').forEach((x) => x.classList.remove('active'));
-                  t.classList.add('active');
-                  state.mode = t.dataset.mode;
-                };
-              });
-
-              document.querySelectorAll('.face-btn').forEach((b) => {
-                b.onclick = () => {
-                  const targetRad = (Number(b.dataset.deg) * Math.PI) / 180;
-                  if (state.mode === 'place') {
-                    state.carAngle = targetRad;
-                    say('Synced robot facing direction');
-                    return;
-                  }
-                  const diff = normAngle(targetRad - state.carAngle);
-                  const dir = diff < -0.05 ? 'L' : (diff > 0.05 ? 'R' : 'N');
-                  const turnMs = Math.round(Math.abs(diff) * state.msPerRadianTurn);
-                  state.waypoints = [{ x: state.carX + Math.cos(targetRad) * 4, y: state.carY + Math.sin(targetRad) * 4 }];
-                  sendCmd(`RUN:${dir}:${turnMs}:0`);
-                  say('Turning robot direction...');
-                };
-              });
-
-              document.querySelectorAll('[data-hold]').forEach((btn) => {
-                const dir = btn.dataset.hold;
-                const start = (e) => {
-                  e.preventDefault();
-                  if (state.manualDir === dir) return;
-                  state.manualDir = dir;
-                  btn.classList.add('held');
-                  sendCmd(`DRV:${dir}`);
-                  say('Manual driving...');
-                };
-                const stop = (e) => {
-                  if (e) e.preventDefault();
-                  if (state.manualDir !== dir) return;
-                  state.manualDir = null;
-                  btn.classList.remove('held');
-                  sendCmd('DRV:S');
-                  say('Stopped');
-                };
-                btn.addEventListener('pointerdown', start);
-                btn.addEventListener('pointerup', stop);
-                btn.addEventListener('pointerleave', stop);
-                btn.addEventListener('pointercancel', stop);
-              });
-
-              document.getElementById('btnStopTop').onclick = stopCar;
-              document.getElementById('btnStopPad').onclick = stopCar;
-              document.getElementById('btnClear').onclick = () => {
-                stopCar();
-                state.crates = [];
-                state.puddles = [];
-                state.carX = 95;
-                state.carY = 380;
-                state.carAngle = -Math.PI / 2;
-                say('Warehouse floor cleared');
-              };
-
-              document.getElementById('btnPumpOn').onclick = () => { setPumpState(true); state.puddles.push({ x: state.carX, y: state.carY }); say('Water Pump ON'); };
-              document.getElementById('btnPumpOff').onclick = () => { setPumpState(false); say('Water Pump OFF'); };
-              document.getElementById('btnSprayBurst').onclick = () => {
-                setPumpState(true, true);
-                state.puddles.push({ x: state.carX, y: state.carY });
-                sendCmd('PUMP:T:2000');
-                say('Spraying water...');
-                setTimeout(() => { setPumpState(false, true); say('Done spraying'); }, 2000);
-              };
-
-              document.getElementById('btnServoOn').onclick = () => { setServoState(true); say('Servo Arm ON'); };
-              document.getElementById('btnServoOff').onclick = () => { setServoState(false); say('Servo Arm OFF'); };
-              document.getElementById('servoSlider').onchange = (e) => { sendCmd(`SRV:A:${e.target.value}`); say('Adjusted servo arm'); };
-
-              document.getElementById('distLess').onclick = () => { state.msPerPixelDrive = Math.max(2, state.msPerPixelDrive - 1); say('Shortened real floor travel distance'); };
-              document.getElementById('distMore').onclick = () => { state.msPerPixelDrive = Math.min(30, state.msPerPixelDrive + 1); say('Increased real floor travel distance'); };
-              document.getElementById('turnLess').onclick = () => { state.msPerRadianTurn = Math.max(80, state.msPerRadianTurn - 30); say('Reduced real turning amount'); };
-              document.getElementById('turnMore').onclick = () => { state.msPerRadianTurn = Math.min(1200, state.msPerRadianTurn + 30); say('Increased real turning amount'); };
-              document.getElementById('chkRelayLow').onchange = (e) => sendCmd(`RLYINV:${e.target.checked ? 1 : 0}`);
-
-              requestAnimationFrame(animate);
-            </script>
-          </body>
-          </html>
-          ROVER_EOF_7
+          base64 -d << 'END_ZIP' > project.zip
+          UEsDBBQAAAAIACJfm10Cki3DNQAAADMAAAAPAAAAc2V0dGluZ3MuZ3JhZGxlK8rPLwkoys9KTS7R
+          y0vMTVWwVVAKTyxKzcgvLU4Nyk/KL1HiysxLzilNSdVQskosKFDSBABQSwMEFAAAAAgAIl+bXUdN
+          IsF+AAAA9AAAAAwAAABidWlsZC5ncmFkbGWtjjEOwjAMRfecIuoES4ZOqCsncRMrBLlxZBsWlLuX
+          ogiJnTf84Q1Pf30UShqlNPMv598INtZiLAV1qIPMnAlP56/Y4In1itUEaOj+2YQNa8IafwORQLWB
+          3fwUeQtQk3BJwZhJw3rcWLJAIlwuYQ7zNIrdOSBqwneMpv/42HdQSwMEFAAAAAgAIl+bXTsbHvVH
+          AAAASwAAABEAAABncmFkbGUucHJvcGVydGllc8svStdLL0pMyUnVyyrLTSxKL7bVjcitMDIwschV
+          0HVJywRKpOYl56dk5qXbhoa46VpwJealFOVnpuiVFqc6QpgRtiVFpakAUEsDBBQAAAAIACJfm10I
+          kIqg/gAAACoCAAAQAAAAYXBwL2J1aWxkLmdyYWRsZZWQQUvEMBCF7/0VoT8gWFcQvJY9rIddcGWv
+          Mu1M62CahKRZKdL/btrGUvYgOqfwXublywNr1SCsCi3rJ5HXppOg0RlGCdHiGno2Os+ypIqvTMTR
+          0JG3UNOy4syVnPwER+8meMrnO9GwrOiMH2L3kM0SUgNB9aXRDbcpaprNUwf8JXKajvUUeb9blR5c
+          S31650eM2z7GlQZJFLfqMeKLvJB3S+y40FWBFb4OlvwGDakKW9SEwM2w11ApQtGA8rT643pypAg8
+          /Xs30aT6TnZqZUvkTXA1ldGOhVWsuB/EM1zhsvxNXvYv58Pp+FY83jT055UxiwxIljSSrnnuY/wG
+          UEsDBBQAAAAIACJfm11aSe/h1AEAAHUEAAAgAAAAYXBwL3NyYy9tYWluL0FuZHJvaWRNYW5pZmVz
+          dC54bWy1lF1v2jAUhu/5FZ6vtovYraZWE0rShYBEJQio0O1yMskJsXDsyHZYqfrjZ8jHimh3s803
+          kd+8fs7xOUf2755KgfagDVcywNfkCiOQqcq43Aa4trn3Bd+FA79kkudgLHJ2aYZMZlrxLMCFtdWQ
+          UpMWUDJDWp2kqqSs2lENhrYaDgcD5Jb/wfNQLJgxPEUjUYNVyhZotVyij9PYu7pBFB2/t5/QEnTJ
+          zTEzg3KlUdSQ0C2yqt9c3yDPCxt0bcB4VX8KtaGHkpUQ4C653wYymj1O1ovFeop7b8meVtnuW1eR
+          z64g9K/xP6Lx/D7530HiRZJM4vU/Ya3iKDmBGhKrKsFTZp3pJBxXR2NCqJ8jlu7qKsBW14AvLIJt
+          QAT4O9NQKJcVelAbZS991o2Ry+xrtzf2IICujyoZw56nMIac1cKSGd8WliQqSo85jZjGYU/zmRP3
+          3B565XWM5vJkzriMWh9+05gqmfNtXDC5BRNgpTlIeyrBi0k1gFzxZ3jZwWGjmM6mPMtAvk2Cp0pp
+          C1lbnvDM5HNpHdjLubCgz//1t3m3ec1h0njIPLpP+vafQVzvYKv04c+YzkVm0WMSTycPFzCfvpOu
+          T7uqt8NHX82Me0Fo94SEg19QSwMEFAAAAAgAIl+bXTWc7lKwCAAAcB0AADcAAABhcHAvc3JjL21h
+          aW4vamF2YS9jb20vcm92ZXIvd2FyZWhvdXNlL01haW5BY3Rpdml0eS5qYXZhrVlbd9u4EX73r0D4
+          sKFOHNju7vakVuyudUmiri2pkpw+xD4+MAlJqCmCBUDJ2l3/9w7Ai0ASsr1N+WBJnMEMZvDNDU5I
+          8EAWFAV8hQVfU4E3RNAlTyVtHxywVcKFQiQOBWchviIxm1Op2nUCiWOuiGI8xtM0SQSV8pLFDr4k
+          wReBYmumtm5iRIXqMRLxRYN+H6VUca6WuFN8uwhJoqh4DWuPrllAX8MJVoJHXiV0yoMH2jQz4LGi
+          scJd/fm4n56s8Djz/z6dXOJOyqLQTYjDqGnRht4/MIX/QdZEBoIlagDKxJw4jM9Z/0Xvp1QpFi/k
+          MyxfGd28QO5GjDpOfcPCBVV4xomGTkH9N2wQMw5mzOdU0HBCSWh5oCAP4iRVUyUoWe3hGKWqZKkS
+          Y6AGSyIkaJ8q2A4RYTf7LaucqWIRvhCCbC+Zhe8dbc/rKXW9vb4e9MDQJL2PWICCiEiJrgiLC+gj
+          AAWNQ4nKF78fHCB4EsHWRFEkdTAFaM5iEiEIJDTp//OuM7sb9ydXU3SGTo5P2vsXaPVoOh7fmS9n
+          5jeeC74CH8Eh+94xPCcg473+8v5E//mg/xwffzj++dPfOj/+9KnjtdrVPeVnjDYFFGxiLSLQvSpC
+          w+ayTwpY4GeVvuYRmBFRdM95REmMgDGEHYMNcxKZjKTZf7FzjO/BGWiwTw3Y+zG5j2jotTLOEWQ0
+          wUKaq+GKBoqGoIiFiMddkK+onwUSkmRNw0EMrowDCnBRtAXngvJHpgkkx3KNgznfnX5yH8G+Y/ib
+          e85XSyZb7Z1EqrpZIjDUfI0txgpMtJEgLefBEE4FwbckbiSWDmf4SqS0wdbTeOAC0s6zbBdRxDef
+          4FAuggBcXjDVTdWslSzgW5bnb1q28HwZCUNHpjKLO6ojdObwW4fIu8hySWfmuZRHnITXIvK9OWz0
+          9OjoKE89dxB5VB2xOKSPeKlWkZdv4amK7QJvNJapoB01pmLFpIR65tsYYHPkm3SMv/Yn08FoiKe9
+          X+8Gwxk6P0MVwl131OtP8dReXUgIljR4mNJobmkpKitOyne4c3ndn41Gsy8gbDjsd2ct9OYMVQsG
+          1hlhMDUqP08uhrN+r65SP4L+JwXpO4XSb/AUj3Z9lii+3f7+qn0doufZpt2L4dPhXoV2bmswWZDZ
+          GaNSERcZwaY8HTS/5dwatpWjr6WGLFXneWHScNeEyjRSvk7FuS+7PKSHpaPQznB5qDM2vFoIEqts
+          oXRlkr1aKhoqgisi2xVcWovQ2Vm1YPzwQ2Uljmi8UEt0jo7rpG/Ht3r1nwaZXPLNmDAo41mfJccM
+          0r+wk9NTJfDs0lgEuiXzF0dSKIn2YSWgB3IDJNIYUrtf35dI41F8zWZLXUl8IL8/d4SH9p8r9F2h
+          9Eprm0A0vyr++PPWSuga/KzIZ8hDwSqs71IH8AsGK7HdY1qlRPNUQdGxCrXLcZoJ8lKcRtE+f+kH
+          2PBGMCidsGVdwDpbRaVfb8vw9ezT3YeWw5O2oHmUyqXL3fp5ah4CCogKlsjvPwY00WMKYouYw/nt
+          2zGMM2y+7TEZZMCC6viKw8XQDgjlf+chh6XWBpyDiEuadVb1/Ty/40rw1fqnKw33eLEDft487boy
+          jbx9kLd2WJ+g0GohAD9+/X0L6f5lKxVdTanQ0vx8UrKLRn/yddDtWzbUpz5E8k9QoTWVIPy7Vqwh
+          ljPCJk8bqzW9R+cEsl7JZnUWGtml/Eww+uMP9CZ/h5ksuqZGljBzDl6RBzoDk0zXBw3MGBoMSZEp
+          RqPhbjtQbtCWpwIlSx5T6OCFVG+8w1zKZX/4GZxxORp+BnTBGdSPPStvTsBBh/ixNv6eQ6cDvVAI
+          LiM7N3TMu/xc/VpdKRbsfJC90R5YJWr7avsBPJmhX7rvj39GR+bzr1ArUd7bWT4pu17jDuSPB0N0
+          8pcff0JcID2ztP4/HsoyqR7tmo4KM3fkLXw5Gn48zz1iaSmbgIjc06hYkr/N5WDJfoNO9na3ag62
+          mIaCwYLjNnx8RFVmePfuXd27tY0ifZbFMjhLn9XMz+tETFZUB4pJvUP44bfsgLFfnyJvdxKZFq8q
+          M7PzG7vVpmrB75CH0DcPPsMs7kKdXkAWEG49p++NV3e3Pdk1BwShGZIamVaPFzOmIqrHvQjSG5rw
+          e64syPgGVi3PvXYAuUb62b4PwQtG5yHaLFmwNDUyz5oznhns2y7NuFpuyUO6gJl1TTupUtAzeF09
+          EEYAT+NaxxILot+Rj+v7zaDcAIf5sCHkDs68fdJAURyZczQrLVTASWKM62E3/TKazJpx90IL8kwZ
+          c3cm9esFCR8l7nFgRvLJPOCrVcYw43lhmdCAi9AvLkMcNVyLwmW9bdKLmwxQp1ldDKO0oGp/2R2U
+          S+DuTiObSRoMlf5OkjkdFrFbPxM7gGs0LGgS6Unaewtn5nkmrE2IeI4tvapL1k8NPvalFq5iCWpG
+          DqXSBIBQI2/vAZD9FEM+XZMohYPe9VG+x+b+BqZ7voF5qrgiUOUOWugZov+2vrm3rXYRt45er+U4
+          qqMj1IFRaSF4GofmZKFdUMaNJr/3RsP+6eR6CNXOfB1fX42RPhkGlUXfyEFhCVMW8ybiK7eiheis
+          slRp5q6kcUvqF3C0KPoi5fX9dg7AiMW0SYSUGFE9dGZYhinS14ywwWynWH9AOqO6PXhhOqjOM+Ye
+          5syo3WH45kaD+AYer47sm5u33h7guGD9DJj2Thz6cSNt8uiC2OQxw1ZmSwVYTh0u79dGi+YAQ533
+          PA6LayG718pmLO9ltfqDPHPqHc0JYCI8NTFvMtEVlDRi7u/2Smr0cM0LoDw3OHz08pBmXQjVhrPa
+          BaCpqS55lpO/F05uCNnqXGCqmVfHUesZeypl1jakfqteEJrF10wApsCVQWx+YiO7MmE+N2M/vagi
+          L7KWluzN/6yoKMtaXNt6W1bzHcF9I1j/Z0GPSiX4tuLJPY1MccNXLin0PB38F1BLAwQUAAAACAAi
+          X5td68qKqkMhAAA9ewAAHgAAAGFwcC9zcmMvbWFpbi9hc3NldHMvaW5kZXguaHRtbM09224jR3bv
+          /ooaeWOSFkmRFCVRV0fXHWE1okJKHk+cAdzsLoqdaXa3u5siufYERhDkLUiA7EMW2AU2fth9SZDL
+          Q5BF8jSLfcpf+EtyTl26q/pCUhp7sdodi+yuOnXOqXOviw6enXVPb1/dnJNRNHaOPjjAX8Qx3PvD
+          Nequ4QNqWEcfEHIwppFBzJERhDQ6XLu7vah11shG8so1xvRw7cGmU98LojViem5EXWg6ta1odGjR
+          B9ukNfalSmzXjmzDqYWm4dDDZr1RJWNjZo8nY/XRJKQB+24M4JHr5YwXjeiY1kzP8QJlyA+HzeHW
+          cFe2j+zIoUcvjYCOPIBJet7Ai8gptA48x6HBwQZvgW3DaM4/EfIx+YoMvFkttH9qu/d78DmwACF4
+          tA/YBve2u0ca+8Q3LIu9h8+1KR28saNaZPi1kX0/cuBfxNHbI1FguKEPWLjRPnnLhhh41px8xT4S
+          MgSEakNjbDvzPVIzfN+htXAeRnRcJSeO7b55YZh99v0CWlZJqU/vPUruLktVTpJXJSEMUQO22cN9
+          AXVgmG/uA2/iWnvkQ9qinWFDvhJ4fdgYNndahnw6tt3aiCLie6TZaDyM5IuY0GbLn/GHnIo64BpT
+          AfPIZ5n1bsiWJGEZMSaRJ59adug7BhA8dGjcFD/XLDugZmR70AUQnYxd+fbe8HNwiDx/YAQxGhrZ
+          Q/YTc4TNI4DwZyT0HNsiH5oDa4s29Qa1wLDsSQjt2gkRGg+0N8WETANEGP8rHxsgF27NhpkE8CbI
+          Aw3kq7+chJE9nNeELO8RkBjQmwGNppSmWKAwl8npyLC8KTIYKduEf8H9wCg3qux/9cZ2JY9hoyaI
+          ORM9kHMKUOvNVkDH+/zZVAjCTqOxn+ro6/0a9Q7rJoVqu73T7gziToPIrQXeFProjMqwiNPWAdJy
+          2QTwBEDDuqe67khEdhgm6huVjPRMbuFENlVWarO/u7urvNOkig43zZ20Mg3aW5uNXY3TDNW6Yz9Q
+          tCgqCMscmnQnYVpzq9PYtBQiIzeR6KViWyzy+Zoes2AXWbBZyAJV0PQZ3ypi9HbCaHMShDi479mq
+          oHPjTh3Q8T3iei6VL5iZtLnis89DLxjDYI1OSKgRUp21kbtngJVgrI1bg9agFyk36rsg9KoIDpxJ
+          ZhIarU7bVCZBsE5yIeadaKZAs4zgTRra5ma7ubW1FJpspqoHtbLy0dpubS8FJpspwKYG8DpDaWe3
+          OWgtp1Q0U8D5kwDcURreDm21TLoUnmwmpRq035tEsWDHBuE+sK3YwsHnGmg+vImYgwcHEDLrNAxA
+          GHaHgW4LFUusmY0wMoJIFZk/HVPLNkhZ8VMddFOVGJ8Yv0IkhoFkjiTJNALrD+d72k8z/N+Pt+UE
+          jz2Lhk+awoD61IjKrSrysaIN09F9ejxVEJGIqWp39KkSaCwZqy3Giict7guR2iCGptnD7ZXM4SON
+          cmdoDM18U7qKJRX61N7Z2treXWhfUyTWpY3MDQobw9aQpohNWb20H9nc3jWaukRMZXzNvHk8VBIL
+          /kkSCcaq195eEiFyQj6MgZ8a7oMRLoIuY9fcKHPgeOabFeZVMtUMvBDUy46tTeRNzFHNEKqi+i1V
+          E20XsiSgA4PETlofm62KzjmwUdEkrBWHr5rY5IicHtYvICsxIQ10+a0iv76KNObaku8nsu2krQ1k
+          gNSpsSwtHXXuFkWrcUxFW7ubA5myQfoWRd5YRJgS/hAxYeHp0w1aO8egbacJsWAG3meQzUVWU9Os
+          VnslzWIY1dQ4U+rPVrvYArZ+CAvYWiFqLwgmi7QyRaMIFavJk/qIOgWOO9/yqe5chR5CVlSgvRTU
+          s1VgXoemsWVsZXKI3abZNHXJiaYe9npa1AQxUzMdMTUKnG3KOCvONkZhpcCIdQGGT4zI+2EMW6sg
+          L3/faCcVhtTBMEgzlWX/92j9xHC+7TgFiW1hvpWX2GIguPuEvDa/SKQGHQqidc99bFIbTVxac2yX
+          /qDMzBrHmDFglUlaqKRbKBQ+3Va144kQvBjZloXikdCCVog8s8dYDjVkye9gQxQYDzZ4ZfUAS4Cs
+          8mjZD8R0jDA8XDN8f43XIA+e1Wrk+fnx2XmP1GriGfaE5E405uUY0Z7DkZ+xbfPod//++/9+9/fv
+          /pVkK6DjseFaWACFZkkf/6g/9rxohCRwwzZ0PNBh13iw7w1UG/K7b7/763959y25mDhOzfemgM5V
+          a7dzHb94yfLPm8nYjx/1afDgHWz4MaYbCqoq+aJWtKagBBPsEts6XIMpd0+wnrIWt2bfjm4CNO4m
+          JS8g5gU2Qwel/2AC08shAPRj1wo82zqJ1pQhSVwf4HO5xhj33Te/ePcfWCt2wWCQ56e1xhYpH/t+
+          5WCDwywc5MShueBVuDcjFJITeBoxhpdPrs6XQwZG2oaTAY7VCAn85+/+h9ycKpA3yF3/ZCnkMzs0
+          NbiSFfiC82A5diAwt56fQS+gFmD3LUjib0n/tnuTBqSIA1cOGhxxi6HKBs/NE2lH/bg6v7jdI92b
+          82vy497l2dV5v09eHvfOn3fv+ufk4qrbTZQHZYmbfgkRU3dV1JTBWHapvEtoVRqwFJIHFmvEMiKj
+          hk8P16wAn7D5+P0/f/fNz8gZPiDXoFPIoiwfC6FrYFlhJ5nm3wiwHxljf59r3VMhmwH0TqTz1+TY
+          skBuenTswQCn+PapoMEimgrovwNbAOYH8p2+7+VJFBeF3DnR00x9ckyeHKIgphLGNZ4pHq5BTLMm
+          Qlz+5ehgg3dbbfgkV9OHjg0Ub3BLZyCkPZDiObd/333zS3ILabHhzqcjGlACHItGlMR4chubNlwZ
+          7Tp1qBGourVGmEcBHgv3xurZGNwlHkuWxBEjTEwv+FAFbJdfhJ7EjGC61rv88XNQttPu9W2ve9Un
+          5esu6d+cn5+Rk7vb2+51v0rgCby+uOtfXv+YXN+9ODnv9SuPU0CNAZr2x3kgl6Z3vwG/doPJgPBp
+          ZzKy04hJw5H5njaHGVFGy8VaMjYzcbbo/eFabbeBluy7b3713Tf/RO5yVXllYAmon5MeiuV7QVMw
+          +wU586bue0FrdiS4d/9ArugwF7cUo/OUZ+Xp/O6bb9/99nf/9g7iFfLCcCeGQ557DqQaXo2ZuYWT
+          inlYekKxeaZThn6ZDQraRzDk4doFJ/0f3/3nwSA4uvACUFWrgJ3vMcwVH+ZnYCNwnL5vu4WsLoRI
+          4hx0TXXDN4YlifgVA57jdlfHtCdh/VeM6CKBfQ+enMiR/hdH6tEHGoS5vqdomBVkMg6feVK7ViRV
+          MoPNkSzZRMkPU62kY8iRd2m2RWmmsa/69CR6zjqEBCrOtA9tbiAPi10CJmVrR92Li7yeefORwwuJ
+          W36aL6sJWVp1V4Xod91MHCgCmO51/oTmgxkONZ/H6cuVh2KJk4rhB8b8ZBKEkQ5Scv/X5M8mtvmG
+          sHYLDN4fgbx8C4Hl33wr7CVLr8hxMF4mMiE2/COVGUZEjtDw9cdHSA0H9F5iw7gvycoGU7y8Iesi
+          GcJgIiAw4QvZaVRt159EJJr7ADgwXExm44npOzZkPmu4DQeDAyzpckdMHgzI5tgzgRMv07G1D1Hc
+          Bpu/h2VbsfNJpY9R8xgbidFe3x7jsi+LF0kf19QhanfsQcCrAElMhzJBI8N2QomcqKsgRtmaiohV
+          +VuMVVPB9GQMBM013otKFxa61LngSxWiLCyrwmJqxBp7amq4nv8SrOwLIzJHkN9AlMEphCw3MlxT
+          ZlO3k8AFLDWeCdQy3kLTzoQuWQ1iha1U6VFUHrFM1UmzIKVjsmKWby6OFBJuA+MBpFZSUmALFIw1
+          DBGX7SwurI+iX9AnuqJhuFoegobq//4W49v+yAsKEtT8QV54AV11kHVy5YEqFULPU/Elpm0VtmMW
+          KwQFXAal1g/D8giGeArLETWCHVdjOg7zOKazAbDLe/Jds7Yah9RCsKgDS53RLEEra5VVO9POY7Jm
+          is0RNd8MvBm3xuboTY8CEleQJhL2ilppsyoloQ/KZuEWENYDS5ATMJXlO5f1I/aQYJxGutcb4IGI
+          HZKAx7RWJd/jrmCsubXNyda15olVPwjNwPYj/t703DAiolxySCzPnIyBs/V7Gp07FD+ezC+tcilV
+          RSmJhUfRPZpBXw4Ee+KGWjqLyqWWpTd8mTQT+3+fJ094LUZtnlRQFqGWtMLBWPeNDXJGI6zTXhts
+          u4Oo85Jj3ycnEJfcw5xMbdfypnVZAr6t4OwEE5cpsO2G4H2JNwnI8c1PGFB4m9MnXrkoQk+tMpcq
+          daZNV2DR6gErp5VLvLJaSrbmLIB04lANBkj14wDwivEyGGKBJpkFChMgKTWN4LM9srtVTb6/2iOb
+          nYby4Ni9d+geqYFjHdVvLskGaVVxVi4ME7l754umWBTcIyVWIS3F/bHAGO6Rz78isz3S2mxUyRx+
+          N7eqZIqr0VUywl/k7WvZw59YlsO6xI+mxpwFAdpDXpzt03vkSZ8tGA0NJ6TyfYiRftc9DgAfw0m9
+          HLMyxJkd7BF34jjJ2JjcpAHx6DV+Kh5vbLAgozb1AsdC9qLuY/zEdimGpIyOxiJTOxqRkEdcwlNu
+          cJdGuGUNKxKn8IYGN/aMOqwqskc6deASG+ivNuu7gIcJROPWFQLUQsCRlBlVCD3Dsg0XDThMZLMh
+          IbQ7W/CeDCGaMMhuA0tBAaXEtx+8SJLE97IDjjCNgHKpSmJS2XfyNSkZXP7Z5wFIMP4OuSAKKPD0
+          jJ0L0HkLj09HRorhvOcNGzL7/GUA/kH04LK8rwkzGOVDUh6H9xVyeES+UmxMHW3WKV9IhDbQZD/u
+          PJy4vFLpesGYCXfZSHR/OrLRyBvkiAiBrwDDaofyG/mYxMv+cduDWDuw8Xpu44CiGyaGppXA2Vrq
+          h5xc3Z3fdru3z0HTjq/Pet3LM/jUP+9dHl/Br+uzTBcGygjnrpkQF1LXOh1bZXNsJcRFQXIwgRtB
+          ZhDq8cSTw8NDZY4/+ogUW0nGgdTbOg6LY5J1UvoLxY4BxYSC+hQPyoQJBuQvhbToo/FpH8zBosCk
+          unRKcK7PXRMsT1Cu1Cn7lD+8Sq4AXvcDz6dBZFNwYShqL0FXvUnUo4CWG1J9cODw1LAjHT/e71PM
+          4VKdywxNDQHBgccAzYOyMkeFWiZMVbVKJ07FQm3FUSmvwmp1qj+QCJosGUtGApUtl5L1S5QWQoMA
+          jFK8nsKDK7EuCZKcTOLblOZA0uqAhR3MM5HBzU9AN6mrrJQKeCGBoSBVo9A8JJgFxKgJUfYSDy/W
+          h2GIw1ivyvzI07UxVsQjZGGS20f2lWPtqZKkLfkazCRbZ47dMv+VHTVZlNUHLhoODXPMohR/LQXW
+          0oF7M3U45E0yJMoY29wBsoS/69CbzrrDcumse32+d3P34qZUIUeHpFFB9LC6x9HjPhMMz4Qm4+tm
+          WCMHg4gqOwYGyJRKCtFpCWfxRrKfhVmGRaFlvMcg4RbvhUxa1FGsoCfdkBk4uNAy5L8i4oOU7ylp
+          exhK+0pDFrddC1rZjgflNaK1LDrMWJT04IyRn5AvElEu/+grfPi28gUBL588jzy+1rYEQYIHXoqx
+          LIqDhWTGwz1bZdm0XqD6q4bnnms6WPOFGIEHCMr8Zd1axpX50Be+CZzLKfFdHtknw3PXnEXimdh7
+          A6QOpM6qogRxZACZV9cHUwZsDcgoivxwD0yf7ZLTUeCNGeuk2SuDbUPdH87xqc22oVSqaPGQpchg
+          NXXCSJBZpLo6TTxK0dkuFaXfBFoas+GQQlR5Gn9p6urUb6GwbNN2A36atcGWsVkbbu5u1mjD2K3R
+          rQZttS3TNHYhSSCnauPWwsbxrlAthhEqTB+QzcyJ5fAUxPLLCQ0jHpaWVcc3tB1wczxBwUAf3uOX
+          fvM1eVsl+rPWayVNwR/PRwNmOH21YxU48DpxhQpvAUtU4/MHkBXUFuqCKy0BrhGOQgPNWleFvOQY
+          ewWkCISDhHwcBEHWTV1u8cehkN+P0CxAQJ08ZhzlLziMsggHggeU7pvAxuKoILLcb1YqrDAAkQoY
+          NggWQrBu5dNmfBKDIcYd/+pQW/lQWxrUOEziM4lWmz7sZ18jFCxGjJR3Gh8x2GT+ue5K73xyda4a
+          1iWRSxKfYMnDpBiJZMzVCqYizuEfZS14iFZkKhTjEJBzNNqA5RzLHzenxBjiIqRv2AEm73zrG3R4
+          yaxfSNTYLIqgSbiCechTSeGk0zrJMZcKiYmfKqC8NXatQ2TulnEP6sTqwZTtkd3tRkNTJzVaveGj
+          Yc/8BjycFU1YVIvHz3FG+BsVi5TK8RmqiviN77lbKil8Xr83MeEByBIhkUG8558aCkFcvVd0eokN
+          KqPmSeLeZmClVLGS1k1uhB4JTk9QctKRgDp4WvTKM98gwHRPFINKTjKDzyFK8SAty0OjMKB+u1+c
+          pvdfsBy9e9K/PT69OifHn0Kifnx9es52T+GWxWeV/ExdiXxZ8eq5HYVsI155Bt5jDv9mLfgN//Bc
+          ySFpbVeUneMBKYtKLfGGgkpeZatklNBBI1ifkRr8d4qFO/gEMKskEC/W4xfr+CLtWCLWbM76j9T+
+          A/FiPX6R6s/wRH9jQ8smzBQ5AELa8GF9PS+pR5m2EVB7P/POx8Rk1oQhyjPEYNaskI/JG2AP1n/m
+          7MUcX8z5i3TSD/0hM3Ewd4GPgEfAPs7xaSQ+wtNBRdZozATC25SpEy0SB/o2lc34juHGW7J73gRm
+          NZpBAjRXqjBID6sQjY1ZGUui/Ivtll8CFfggmiVePpoXNn8um8+T5qtKCHKGATIGIaDI5nhWIQeK
+          RDQ7yJ2kEReEOW80ihtVslxJh44jG0UpI+8CNyP4rEriz6+QfKSpSlpbWtL1DMDEg/GKMrac7yGP
+          3r7e/0Abcwwjbnb04NT0Agi6sHr0ecwIBgcgMz3B31JTxgw0PpmLN1IHxhAc5vVfV/qvP6F/8fjr
+          Sv/1J4yf6S+6v67zCLhc9pkv8QHKEWmxicfPBwRFUn6fK+9AZ8hz9q4SMx4VfgB+XYSYVfblCkIS
+          sAF0N0dCfZRQMSlp4Xy2srgAovgfFJhGBbHLdk2axLLVqOQZIksq22juexH2AxrVgX02m8nwFeCn
+          0oFpEhuNqQu0zhQhLeCcYEwFj9nEPLL2Jfd8NeotsEGs6Sfkc/xdJRltIHu5KqLYLFxZs0Of+cLu
+          9TmopzF2aBgmJ0R6d9d7B1df976+Pto7YKvIIXxgKzzwCTjGjppg7eA4sCa26z3TjaElwF/TWfTc
+          CCxM8HsTtZaVePB4kafuUPceAlCsrjQqqZCTT9LUR2uid/u88TpV10EzO81OoDXnz/VpzNSEopuZ
+          LgrWDPumi0c0tAMaC40RGW6rbIF4WbNMmWk47DF/nqw7yN4KIuxFJWXKkANnNjptCeWA1Bp1iEY/
+          IaWrEkx1Wb44IvJ5D5+XrtPlLj6NEmF2vCvxAwIKulGOUWpJKU0TlwSGF2PYEdmGoRXI4rkGLlnj
+          qhC8YEnSyptk1vUAOpYP4xKnWNj4AoXzR18J1rwVH1+E+Eng9faL1BooX5zO5uBiixGEwi4m3lQL
+          qzmpuL9HWxg/QfogQTp1bIDV01Jt3gXlp1yGWWUtPoNZRiAg3kPwYhv8C1s6R3a/1PvOtb6vZF9Q
+          yrgrX2PHvs9jFibqlBQomesvZYNDmymIGh6AL3CtS6zslssm40EsGEp8sNnSogIlKNhsKbYOUcEh
+          eFFYNbTakKHvYP5vo3Y1NVPJ8ih+TsXi68hkCFltukpYsMakKG7aAKTt9xFpdxZg6E/CEWSiaEXT
+          i9ZZfG/wTIxFpp6HBwc51mAIF+FcmFwvmFN29Eab00zaRxSal8abs0pev1dLA8+51g8ZcOdbBtaT
+          A3Zwwxd7JZfwoIByoXkYRKNPzEbWOCd6hMgaV9LZ+O3IgIQQZAF36bDbIvi6kcFn6NkKuIgZkPsG
+          UkW0lC+CtwyR/aWWja2P6M30jQtoB9KzzzZbpxZ90J5iRSf23WKrQLqmXlfqOYXuWVjNyoL0d7tR
+          u7jpsyNDl9d33bs+ue5e1/AsAulfvri7Or697F6Tqy58z02CMVT0A/pwa7PVBZ8GeMcT1kjqrjeV
+          KMSRhOHaY4zj4F0lZZmtKBZTkEz0fmDCoR1GX2IAtJl4b11MuTIytNxX9nTw7aMPdojHVPioLFXH
+          TYAh4fs8nTmGPKbYMwuiNBLMI8xiPMv6yJsZ+L0+xXUmxAPQyfWHWU8NrndBz8Qx53kAKau6mUgL
+          6uevdZudEXSUuKtSJRWiaHFM6lUthfrHMEeVFUbpPWqU9SeOclHCem/uq5NSXkoQxm4yC+kT0oQY
+          ptbcz/RyFe+KJlhkCaYXpghBD64LCVKCIVMO0LkK9JUEGoLgPwUo8shlCd82+nQ3zvf413nyJs72
+          tvPzq6LUzAUT7eZlWyn35M7281+iD3Ln6sucxCi9ESKTSxzpMchKWcT75RFqJlGQR2iiytodkHZu
+          IMJ5hDjs5718JRDJvkwYEY7soVZrX8ErpSRlNd7izxLHUjBruuPLF5eMc9QcKP8JJu7xJPLYcas+
+          LjSAU8kdOjUAulEGGCx6yO5KAENvsBwvsl3mB57pW4oye3Fy6gkrJIhKa8i/Vs0Q9cnRUrgKTwO3
+          0zyUm0CpL/EJ7XtXdPk4caI6sOpiQ5tMzmpWG4dfYTbSEAUn9nMIYkfZlRgAdamaY/6KkP4s3rKX
+          b50RfqF5Wj9cZIPTXfOqOjIaC4xp34SENJFVsUx2LMOQi8AY07KIhfTcNrX9L18Hkt00KOtXeMMH
+          xoxshysxgjH5iG+bxYcsyNTCxZBG7AAWXydRtvSwVxhOQcxb1tekiL4dCDtpu4ESZop9v3G6tafn
+          bHsqz7VlQFEPKOEmpL3bvRZESdrGk2LUyLK9Snl0s1bZxO/Cdu1whKkf8o1xFYy9Zi/eohtUglD4
+          vhl/Ta8jKNIQYwzhqbjDxfcmaBVA/E3IVzI7Z5LddH9+3uOLUeTq8vq8H4em0QwLv04fT2bgFowP
+          h+3h9rAT77KQDVhdAxI9+P/LKnleUUPl/mSAV7f5BhZPLAWH0BjSaC4u4cGLxykp37Mdd8YkGuHm
+          ZVPFmFKHbZPG6znxoCEJv5zA23hjNOISRoH3hiroWrTR3tHQxX1pL7GcgnX//UxfRkmrgXNQZUFO
+          u1FlIU27oVH1nBoPeEgNscIcLlBQnRqOEy7Aip9NK8Sq2S5Aa6dKdjhSzTZHqtnWkOp5jlOb+OTK
+          M7DmRE6MOTnDiQb3xC85KpxYfm9b/sS2t+VoVbILn9moRYD43c86II9vcRt4jsXuGlauKs+MeMuO
+          kaSvcJH3CF11j8/waomT41elKqstbHY0FvDT08w8yTMC4mV6PUGzJ1rYB5gM6L3t3oDBViMCfGEE
+          prJK0GozmVf2caeaa7xhN0EiE5vbkHy2Njehc721VSll+yTDvv0go9Z49ZXtTkDWcC8+HvlTtqg+
+          IrxF6YLuaRLBkF0BvDMDLOznnSrZfp1ukJJnflteiopcPVvCXHSDt15BlqC0VaZyqsxlTHAlxgCg
+          Tdl0TfUlloSMNA5gUSIvYI/TMTpfdEmnAgXMBnV5vSLZKFMIHPFkv0GyOo8RrPwZKJajl7zumFgs
+          H/dIQ56/IU7iZFVm8TaCDELW7s5OYzsHIWZQtM0GVX3vAH6d4n9GS6Rup7O51RgukLpWfSsPwtMw
+          wI3krEzL62WhY0Tho4R60YiVLBGix7reY72ghzLG+qPHqK02RlpdVIFqvzyT98oZgeq8NPOCT9jW
+          bKe4FqA1DrxIa5la9UpMHT+R9SgjzqOVzdajDTg6wA50azWxb31zdfPdhnh7MMBQYQRhgxohpLSZ
+          3dSf74trTQgBas1dQAKG3844YtZoa3kTBqe5uQyM2iIhBM89492FxRTo9ijXabBrpAuDIEV5C6aS
+          C8jEtQQ9u0h0GwMCmBv4t5MhSu+byLPiYFmK43o//SlgabuWbbILTCHQHgbgdAvojfeQ4QFAXFP9
+          0OhsbQ132MrqwsgKDzjW2iys08OYV9RxvCmJLwyAtCvwpsVheTbOLeCYsBQ4r41KmvnwAua6tlPw
+          Qn/ONsplB5CMVmcpcamKSuQtF9xdJreLrXR8TS5npQ6A5FeuV1mcWVw5EnsGZS551vt0r69lvqk0
+          UV984RYSL2fylYM22XMuCRDPBdv4xvb7eAJK4JKmlds+eOultj+wu2QXnFiR1wclBLBLXfWjIR4T
+          6O41k+XuxUVJa6ue/OAt2aCey5rj57g936sjaKnEPOS9WFLeZJ3Yx8YC7ihJtuemmSGV8PHciG/G
+          +cOwYzEe/CKYUqXO7n2Joe02GKBGKZE4lYt9EEfORPyU5mE84pcTijvq8a+veMExaGsp/lsBMCLE
+          fOeGOSqXI60MEhWek3k85BnrP8s5EMSrzNrZhSh9ukm2SVeG+MIntMfLxEBO6urJL3GcLV6rXISy
+          vA1PRXmgkTxYwAyxKGcEMLF8I0/5ejIGr18exJhZ9D4upOJh4A2IKBoJPast5ecUP+NRM3WnPpjN
+          eLl9yI/kx85Fr1brK9tqLbKg+JzQuqD8LPvK3Un5W5MW7UtaeWfS8m1JuW4iVUxUV+JiChF0O11m
+          VFbX9IbxTjpVVcWGJEvfjNT4QkWObUYQ98rwKYvnSiu1PkKqP4+v2HutyXXk5uxi4tOEV+RLicWO
+          uj0N8Y/roHTTlAKAR8IbTtzojA6NiaOtJhWttlq4/JwWvKy7tpK/xUEYeumDj9Sx9KKu4Dk6as7z
+          DJ/FVZMW3xiRx96EYs/PIxiJgmePpfvZ6nTrB7F0wuOzlAW0p4MUaRD0KEQhFsEv2/vGJr+yUo+J
+          z9p7/mrNHWrgvSCP6MFPzOhdshqRd6iKX1atHZgRAeX+Sp1vDOtpndlFvguOnmZ2aamFl5yQVhQx
+          c96INeHdrczjV2zfeyPzXPoS9SIXLYp9mVpEMJEY7eD4Uvr57ZB5DMiuA1X2n7byI5GNr6Lvoi+R
+          Yr4Uu+FwOXoixM+OBHHhakMl91EukoYlS2PvszC2eFmMW4qFS32pRbMFS2ViAxpeei9XDxmXtOWu
+          FQ9DYoxfND+Zxcf4qB2/InN1QZD3SK4wkiYKylCrSYIe88NYI7wYUvE1iSfDyP4YfBmt81iDZwjo
+          1sTOBAv/QAZuTZCrtQKBxRjIW/3ySc3bhKZu+mxVC9rUcLOuYAq71QjvOgrw6jxuO8TyhSVuLFyF
+          V/JqwCdgCgEarhjlN1pPUL3E5VIIe94XVXlv3zJUkwhVZWpHR1VphJtqJa49ak1MiWkkYkZjDFFx
+          tCqKq3AzB0XgZhM0twjJdQXJFEMfj6ZyH1+ugiTB9dWry+tPVf2Qt/fxLXgNFgCywZbvmjjYkPfm
+          HWzwP9VysMH/VvYH/w9QSwECFAAUAAAACAAiX5tdApItwzUAAAAzAAAADwAAAAAAAAAAAAAAAAAA
+          AAAAc2V0dGluZ3MuZ3JhZGxlUEsBAhQAFAAAAAgAIl+bXUdNIsF+AAAA9AAAAAwAAAAAAAAAAAAA
+          AAAAYgAAAGJ1aWxkLmdyYWRsZVBLAQIUABQAAAAIACJfm107Gx71RwAAAEsAAAARAAAAAAAAAAAA
+          AAAAAAoBAABncmFkbGUucHJvcGVydGllc1BLAQIUABQAAAAIACJfm10IkIqg/gAAACoCAAAQAAAA
+          AAAAAAAAAAAAAIABAABhcHAvYnVpbGQuZ3JhZGxlUEsBAhQAFAAAAAgAIl+bXVpJ7+HUAQAAdQQA
+          ACAAAAAAAAAAAAAAAAAArAIAAGFwcC9zcmMvbWFpbi9BbmRyb2lkTWFuaWZlc3QueG1sUEsBAhQA
+          FAAAAAgAIl+bXTWc7lKwCAAAcB0AADcAAAAAAAAAAAAAAAAAvgQAAGFwcC9zcmMvbWFpbi9qYXZh
+          L2NvbS9yb3Zlci93YXJlaG91c2UvTWFpbkFjdGl2aXR5LmphdmFQSwECFAAUAAAACAAiX5td68qK
+          qkMhAAA9ewAAHgAAAAAAAAAAAAAAAADDDQAAYXBwL3NyYy9tYWluL2Fzc2V0cy9pbmRleC5odG1s
+          UEsFBgAAAAAHAAcA8wEAAEIvAAAAAA==
+          END_ZIP
+          unzip -q project.zip && rm project.zip
           echo "sdk.dir=$ANDROID_HOME" > local.properties
+          find . -type f
 
       - name: Install Android SDK 34 and Gradle 8.5
         run: |
@@ -1206,12 +251,12 @@ jobs:
           curl -sSL https://services.gradle.org/distributions/gradle-8.5-bin.zip -o gradle.zip
           unzip -q gradle.zip
 
-      - name: Compile WarehouseRobot APK
+      - name: Build Debug APK
         run: |
           cd rover
           ../gradle-8.5/bin/gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK for Download
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: WarehouseRobot-APK
